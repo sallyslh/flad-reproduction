@@ -1,0 +1,7 @@
+# Python 3.12
+tensorflow==2.16.1
+numpy<2
+scikit-learn
+scipy
+h5py
+pandas

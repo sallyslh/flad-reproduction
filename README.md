@@ -99,6 +99,30 @@ This means 402 samples in total (202 benign and 200 DDoS), 321 in the training s
 
 All the output of the ```lucid_dataset_parser.py``` script is saved within the output folder in the ```history.log``` file.
 
+## CSV datasets
+
+As an alternative to the ```pcap```-based pre-processing above, FLAD can be trained directly on CSV files of flow records (one row per flow, one column per feature, plus a label column), such as the CICFlowMeter CSV files distributed with CIC-IDS2017 and CIC-DDoS2019. No ```pcap``` files, ```tshark``` or ```pyshark``` are needed.
+
+Organise the data in one subfolder per client and put the client's CSV files in it:
+
+```
+my_clients/
+    00-DNS/DrDoS_DNS.csv
+    01-LDAP/DrDoS_LDAP.csv
+    02-Portmap/portmap-train.csv
+    02-Portmap/portmap-val.csv
+```
+
+- If a client folder contains ```*-train.csv``` and ```*-val.csv``` files, they are used as they are.
+- Otherwise all the CSV files in the folder (except ```*-test.csv```) are merged and split into training (90%) and validation (10%) sets.
+- The label column is auto-detected (```Label```, ```Class```, ...) or set with ```--label_column```. Values ```BENIGN```, ```Normal``` or ```0``` are benign traffic, any other value is DDoS.
+- Flow identifiers (Flow ID, IP addresses, source port, timestamp) and non-numeric columns are discarded. The remaining features are normalised between 0 and 1 with min/max values shared by all the clients, which are saved in ```csv-features-scaler.npz``` in the output folder along with the feature names.
+- Use ```--max_rows``` to limit the number of rows loaded from each CSV file (the CIC-DDoS2019 CSV files are very large).
+
+```
+python3 flad_main.py --clients ./my_clients/ --max_rows 200000
+```
+
 ## Evaluation
 
 FLAD's main script is ```flad_main.py```. The script implements a range of tests to train an NN model (either a Multi-Layer Perceptron (MLP) or a Convolutional Neural Network (CNN)) under federated learning settings.

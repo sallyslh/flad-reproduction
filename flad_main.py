@@ -49,6 +49,12 @@ def main(argv):
     parser.add_argument('-S', '--rn_seed', nargs='?', type=int, default=0,
                         help='Seed value for RNGs used in FLAD')
 
+    parser.add_argument('-l', '--label_column', nargs='?', type=str, default=None,
+                        help='Name of the label column in the CSV files (default: None, which means auto-detect, e.g. "Label")')
+
+    parser.add_argument('-n', '--max_rows', nargs='?', type=int, default=None,
+                        help='Max number of rows loaded from each CSV file (default: None, which means all)')
+
     args = parser.parse_args()
 
     SEED = args.rn_seed
@@ -84,15 +90,29 @@ def main(argv):
 
         # clients initialisation
         clients = []
-        for subfolder in subfolders:
-            try:
-                X_train, Y_train, time_window, max_flow_len, dataset_name = load_set(subfolder, "train",SEED)
-                X_val, Y_val, time_window, max_flow_len, dataset_name = load_set(subfolder, "val",SEED)
-            except:
-                continue
+        if any(has_csv_files(subfolder) for subfolder in subfolders):
+            # CSV datasets: one row per flow, no time window and "flows" of one row
+            time_window, max_flow_len, dataset_name = 0, 1, "CSV"
+            csv_clients, feature_names, mins, maxs = load_csv_clients(subfolders, SEED, args.label_column, args.max_rows)
+            for subfolder, X_train, Y_train, X_val, Y_val in csv_clients:
+                client = init_client(subfolder, X_train, Y_train, X_val, Y_val, dataset_name, time_window, max_flow_len)
+                clients.append(client)
+            if len(clients) > 0:
+                # features and normalisation values needed to use the global model on new data
+                np.savez(os.path.join(output_folder, "csv-features-scaler.npz"),
+                         feature_names=np.array(feature_names), mins=mins, maxs=maxs)
+        else:
+            # pre-processed datasets in hdf5 format (LUCID's traffic pre-processing tool)
+            for subfolder in subfolders:
+                try:
+                    X_train, Y_train, time_window, max_flow_len, dataset_name = load_set(subfolder, "train",SEED)
+                    X_val, Y_val, time_window, max_flow_len, dataset_name = load_set(subfolder, "val",SEED)
+                except Exception as e:
+                    print("Skipping client " + subfolder + ": " + type(e).__name__ + ": " + str(e))
+                    continue
 
-            client = init_client(subfolder, X_train, Y_train, X_val, Y_val, dataset_name, time_window, max_flow_len)
-            clients.append(client)
+                client = init_client(subfolder, X_train, Y_train, X_val, Y_val, dataset_name, time_window, max_flow_len)
+                clients.append(client)
 
         if len(clients) == 0:
             print("No clients found!")
