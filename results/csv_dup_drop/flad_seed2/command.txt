@@ -1,0 +1,1 @@
+C:\Users\User\Desktop\flad\flad-federated-learning-ddos\.venv\Scripts\python.exe flad_main.py -c csv_clients -S 2 -o results\csv_dup_drop\flad_seed2 --mode flad -D Destination Port,Inbound

@@ -31,10 +31,14 @@ EXPERIMENTS = 10
 PATIENCE = 25
 CLIENT_FRACTION = 0.8 # Fraction of clients selected at each round for FedAvg-based approaches
 
-def trainClientModel(model, epochs, X_train, Y_train,X_val, Y_val, steps_per_epoch=None):
+def trainClientModel(model, epochs, X_train, Y_train,X_val, Y_val, steps_per_epoch=None, batch_size=None):
 
-    if steps_per_epoch != None and steps_per_epoch > 0:
-        batch_size = max(int(len(Y_train) / steps_per_epoch),1) # min batch size set to 1
+    # A fixed batch size (e.g. B=50 for FedAvg in the paper) has priority over the steps per epoch
+    if batch_size is None:
+        if steps_per_epoch != None and steps_per_epoch > 0:
+            batch_size = max(int(len(Y_train) / steps_per_epoch),1) # min batch size set to 1
+        else:
+            batch_size = 32 # Keras default (previously left undefined in this case)
 
     tp0 = time.time()
     history = model.fit(x=X_train, y=Y_train, validation_data=(X_val, Y_val), epochs=epochs, batch_size=batch_size,
@@ -47,7 +51,7 @@ def trainClientModel(model, epochs, X_train, Y_train,X_val, Y_val, steps_per_epo
     return model, loss_train, loss_val, tp1-tp0
 
 # Federated training procedure
-def  FederatedTrain(clients, model_type, outdir, time_window, max_flow_len, dataset_name, epochs='auto', steps='auto', training_mode = 'flad', max_rounds = None, weighted=False,optimizer='SGD',nr_experiments=EXPERIMENTS):
+def  FederatedTrain(clients, model_type, outdir, time_window, max_flow_len, dataset_name, epochs='auto', steps='auto', training_mode = 'flad', max_rounds = None, weighted=False,optimizer='SGD',nr_experiments=EXPERIMENTS, batch_size=None):
 
     round_fieldnames = ['Model', 'Round', 'AvgF1']
     tuning_fieldnames = ['Model', 'Epochs', 'Steps', 'Mode', 'Weighted', 'Experiment', 'ClientsOrder','Round', 'TotalClientRounds', 'F1','F1_std','Time(sec)']
@@ -72,7 +76,7 @@ def  FederatedTrain(clients, model_type, outdir, time_window, max_flow_len, data
     # we keep client_indeces for compatibility with the full experiments
     client_indeces = list(range(0, len(clients)))
 
-    training_filename = model_name + '-epochs-' + str(epochs) + "-steps-" + str(steps) + "-trainingclients-" + str(training_mode) + "-weighted-" + str(weighted)
+    training_filename = model_name + '-epochs-' + str(epochs) + "-steps-" + str(steps if batch_size is None else 'B' + str(batch_size)) + "-trainingclients-" + str(training_mode) + "-weighted-" + str(weighted)
     training_file = open(outdir + '/' + training_filename  + '.csv','w', newline='')
     writer = csv.DictWriter(training_file, fieldnames=round_fieldnames)
     writer.writeheader()
@@ -111,7 +115,8 @@ def  FederatedTrain(clients, model_type, outdir, time_window, max_flow_len, data
                     client['training'][1],
                     client['validation'][0],
                     client['validation'][1],
-                    steps_per_epoch=client['steps_per_epoch'])
+                    steps_per_epoch=client['steps_per_epoch'],
+                    batch_size=batch_size)
                 client['rounds'] +=1
                 if client['round_time'] > training_time:
                     training_time = client['round_time']

@@ -1,3 +1,9 @@
 .venv/
 __pycache__/
 log/
+csv_clients/
+csv_clients_dedup/
+# results: keep the tables, trained FL models and commands; leave out the large training logs and
+# random-forest model files (they can be regenerated)
+results/**/*.log
+results/**/*.joblib

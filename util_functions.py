@@ -175,15 +175,20 @@ def load_csv_client(folder_path, seed, label_column=None, max_rows=None):
 # feed the shared global model with consistently-scaled inputs.
 # Samples are returned with shape (1, n_features, 1), i.e. a "flow" of one row, which is
 # compatible with both the mlp and the cnn models.
-def load_csv_clients(subfolders, seed, label_column=None, max_rows=None):
+def load_csv_clients(subfolders, seed, label_column=None, max_rows=None, drop_features=None):
+    # drop_features: names of extra features to leave out (e.g. to test whether the model relies on them)
     raw_clients = []
     feature_names = None
+    drop = {f.strip().lower() for f in (drop_features or [])}
     for subfolder in subfolders:
         if has_csv_files(subfolder) == False:
             continue
         X_train, Y_train, X_val, Y_val = load_csv_client(subfolder, seed, label_column, max_rows)
         if feature_names is None:
-            feature_names = list(X_train.columns)
+            unknown = drop - {c.lower() for c in X_train.columns}
+            if len(unknown) > 0:
+                raise ValueError("Unknown features in drop list: " + ", ".join(sorted(unknown)))
+            feature_names = [c for c in X_train.columns if c.lower() not in drop]
         missing = [c for c in feature_names if c not in X_train.columns]
         if len(missing) > 0:
             raise ValueError("Client " + subfolder + " misses features: " + ", ".join(missing))

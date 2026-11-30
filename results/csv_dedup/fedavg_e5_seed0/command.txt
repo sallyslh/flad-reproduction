@@ -1,0 +1,1 @@
+C:\Users\User\Desktop\flad\flad-federated-learning-ddos\.venv\Scripts\python.exe flad_main.py -c csv_clients_dedup -S 0 -o results\csv_dedup\fedavg_e5_seed0 --mode fedavg -e 5 -b 50 -r 63

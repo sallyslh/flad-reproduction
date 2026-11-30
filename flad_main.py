@@ -49,11 +49,23 @@ def main(argv):
     parser.add_argument('-S', '--rn_seed', nargs='?', type=int, default=0,
                         help='Seed value for RNGs used in FLAD')
 
+    parser.add_argument('-t', '--mode', type=str, default='flad', choices=['flad', 'fedavg'],
+                        help='flad: adaptive client selection (clients with F1 <= average F1 train in the next round). '
+                             'fedavg: a random 80%% of the clients train in each round (use with -e and -b)')
+
+    parser.add_argument('-b', '--batch_size', nargs='?', type=int, default=None,
+                        help='Fixed local batch size, e.g. 50 for FedAvg as in the paper (default: None, '
+                             'which means batch size = training samples / steps per epoch)')
+
     parser.add_argument('-l', '--label_column', nargs='?', type=str, default=None,
                         help='Name of the label column in the CSV files (default: None, which means auto-detect, e.g. "Label")')
 
     parser.add_argument('-n', '--max_rows', nargs='?', type=int, default=None,
                         help='Max number of rows loaded from each CSV file (default: None, which means all)')
+
+    parser.add_argument('-D', '--drop_features', type=str, default=None,
+                        help='CSV datasets: comma-separated features to leave out, e.g. "Destination Port,Protocol" '
+                             '(default: None, which means all the features)')
 
     args = parser.parse_args()
 
@@ -93,7 +105,8 @@ def main(argv):
         if any(has_csv_files(subfolder) for subfolder in subfolders):
             # CSV datasets: one row per flow, no time window and "flows" of one row
             time_window, max_flow_len, dataset_name = 0, 1, "CSV"
-            csv_clients, feature_names, mins, maxs = load_csv_clients(subfolders, SEED, args.label_column, args.max_rows)
+            csv_clients, feature_names, mins, maxs = load_csv_clients(subfolders, SEED, args.label_column, args.max_rows,
+                                                                       args.drop_features.split(',') if args.drop_features else None)
             for subfolder, X_train, Y_train, X_val, Y_val in csv_clients:
                 client = init_client(subfolder, X_train, Y_train, X_val, Y_val, dataset_name, time_window, max_flow_len)
                 clients.append(client)
@@ -124,8 +137,8 @@ def main(argv):
 
         # full FL training
         FederatedTrain(clients, args.model, output_folder, time_window, max_flow_len, dataset_name,
-                        epochs=epochs, steps=steps, training_mode='flad', max_rounds = args.rounds, weighted=False,
-                        optimizer=args.optimizer, nr_experiments=EXPERIMENTS)
+                        epochs=epochs, steps=steps, training_mode=args.mode, max_rounds = args.rounds, weighted=False,
+                        optimizer=args.optimizer, nr_experiments=EXPERIMENTS, batch_size=args.batch_size)
 
 if __name__ == "__main__":
     main(sys.argv[1:])

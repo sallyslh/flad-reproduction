@@ -123,6 +123,89 @@ my_clients/
 python3 flad_main.py --clients ./my_clients/ --max_rows 200000
 ```
 
+### Preparing balanced clients from the CIC-DDoS2019 CSV files
+
+The original CIC-DDoS2019 CSV files are very large (several GB each) and highly unbalanced (more than 97% attack rows). The script ```prepare_csv_clients.py``` builds one client folder per attack file, in the format expected by ```flad_main.py```:
+
+- it reads each file in chunks and draws a uniform random sample of benign and attack rows from the whole file (option ```--max_rows``` of ```flad_main.py``` only reads the first rows);
+- it balances each client to 50% benign / 50% attack, as in the FLAD paper;
+- it splits each client into ```-train.csv``` (81%), ```-val.csv``` (9%) and ```-test.csv``` (10%), stratified by class, as in the paper (10% test, then 10% of the remaining data for validation);
+- with ```--test_client NAME=FILE```, the test set of a client is taken from another file (e.g. the other day of the dataset) instead of a random split;
+- with ```--attack_label NAME=LABEL```, only the attack rows with that label are kept for client ```NAME```. This is needed because several CSV files contain more than one attack (e.g. the day-1 ```UDPLag.csv``` also contains the WebDDoS rows, the day-2 ```LDAP.csv``` contains NetBIOS rows).
+
+Rows are saved unchanged: the cleaning and the 0-1 normalisation are done by ```flad_main.py```. A summary of every client (rows in the source file, train/val/test sizes) is saved in ```prepare-summary.csv```, and the exact command in ```prepare-command.txt```.
+
+```
+python3 prepare_csv_clients.py -o ./csv_clients/ -S 0 \
+    --client Portmap=/path_to/CSV-03-11/03-11/Portmap.csv \
+    --client LDAP=/path_to/CSV-01-12/01-12/DrDoS_LDAP.csv \
+    --test_client LDAP=/path_to/CSV-03-11/03-11/LDAP.csv
+python3 flad_main.py --clients ./csv_clients/
+```
+
+#### The 13 clients of the paper
+
+The PowerShell script ```make_csv_clients.ps1``` builds the 13 clients of the paper (Table 3), one attack per client, in the paper's order:
+
+```
+.\make_csv_clients.ps1 -DataRoot "C:\path_to\folder_with_CSV-01-12_and_CSV-03-11" -Output csv_clients -Seed 0
+```
+
+Choices made (not specified by the paper, which used ```pcap``` files and LUCID's pre-processing):
+
+- All the attacks come from the first day (```CSV-01-12```), except Portmap (only recorded on the second day), UDPLag (second day, so that it does not share benign rows with WebDDoS, which is in the same day-1 file) and Syn (second day, which has 35,790 benign rows against 392 on the first day).
+- Each client keeps all the benign rows of its file and the same number of randomly sampled attack rows. The paper's doubling of client sizes (402 to 1,638,404 samples) cannot be reproduced, because the number of benign rows per file limits the client size; client sizes range from about 880 (WebDDoS) to about 71,000 (Syn).
+
+- With ```-Dedup```, rows with identical features (identifier columns ignored) are removed within each class before balancing and splitting, starting from the same random sample (same seed), so that no test row is a copy of a training row. Output folder: e.g. ```csv_clients_dedup```.
+
+## Reproduction experiments
+
+```run_experiments.py``` trains every configuration with every seed, scores each final model on the clients' test sets and averages the results over the seeds:
+
+| Configuration | Meaning |
+|---|---|
+| ```flad``` | FLAD: clients with validation F1 at or below the average train in the next round, with adaptive epochs (1-5) and steps (10-1000) |
+| ```fedavg_e1``` | FedAvg: a random 80% of the clients train in each round, 1 local epoch, batch size 50 |
+| ```fedavg_e5``` | FedAvg: as above, 5 local epochs |
+
+FLAD stops when the average validation F1 has not improved for 25 rounds; as in the paper (Section 8.1.1), FedAvg is then trained for the same number of rounds as the FLAD run with the same seed (```--no_match_rounds``` lets FedAvg use the patience rule instead). Seeds 0, 1 and 2 are used by default.
+
+```
+python run_experiments.py -c csv_clients -t csv_dup
+python run_experiments.py -c csv_clients_dedup -t csv_dedup
+```
+
+Results are saved in ```results/<tag>/```: one folder per run (model, ```train.log```, ```federated-tuning.csv```, ```test-results.csv```), ```all_runs.csv```, ```summary.csv``` (mean and standard deviation over the seeds) and ```per_client_tpr.csv``` (TPR on each client's test set, as in the paper's Table 6). Runs that already have a model are skipped, so the script can be restarted.
+
+The test sets are used only by ```flad_evaluate.py```, which can also be run on its own:
+
+```
+python flad_evaluate.py -c csv_clients -r results/csv_dup
+```
+
+It reports, per client, on average over the clients and on all the test samples pooled: F1, precision, recall (TPR), false positive rate (FPR) and accuracy, plus the number of rounds and the training time of the run.
+
+New ```flad_main.py``` options: ```-t/--mode flad|fedavg```, ```-b/--batch_size``` (fixed local batch size) and ```-D/--drop_features``` (comma-separated CSV features to leave out).
+
+```compare_with_paper.py -t csv_dup``` puts the results next to the paper's Tables 5 and 6 (```paper_table5.csv```, ```paper_table6.csv```).
+
+### Pitfall tests
+
+| Script | Test |
+|---|---|
+| ```baselines.py``` | Simple baselines on the same data, features and test sets: logistic regression and random forest trained on all the clients' data pooled (```central_lr```, ```central_rf```), and a random forest per client trained on its own data only (```local_rf```) |
+| ```baselines.py --feature_check``` | For each feature on its own, the best single threshold (learned on the training sets, scored on the test sets), plus the random forest's feature importances (```feature_check.csv```) |
+| ```run_experiments.py -D "..."``` | FLAD and FedAvg retrained without the given features |
+| ```base_rate.py``` | Precision and F1 of already trained models when attacks are 50%, 10%, 1% or 0.1% of the traffic (computed from TPR and FPR, and checked by re-sampling the pooled test sets) |
+
+```
+python baselines.py -c csv_clients -o results/csv_dup_pitfalls/baselines
+python baselines.py -c csv_clients -o results/csv_dup_pitfalls/baselines --feature_check
+python baselines.py -c csv_clients -o results/csv_dup_pitfalls/baselines_drop -D "Destination Port,Inbound"
+python run_experiments.py -c csv_clients -t csv_dup_drop -D "Destination Port,Inbound"
+python base_rate.py -c csv_clients -r results/csv_dup results/csv_dup_pitfalls/baselines -o results/csv_dup_pitfalls/base_rate.csv
+```
+
 ## Evaluation
 
 FLAD's main script is ```flad_main.py```. The script implements a range of tests to train an NN model (either a Multi-Layer Perceptron (MLP) or a Convolutional Neural Network (CNN)) under federated learning settings.
