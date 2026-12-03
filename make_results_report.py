@@ -21,7 +21,7 @@ def f(x, d=4):
     if isinstance(x, str):
         return x
     if pd.isna(x):
-        return '–'
+        return 'â€“'
     if float(x).is_integer() and abs(x) >= 10:
         return '{:,.0f}'.format(x)
     return ('{:.' + str(d) + 'f}').format(x)
@@ -70,7 +70,9 @@ def experiment_section(out, tag, title, number):
     if not os.path.isfile(os.path.join(root, 'paper_table5.csv')):
         return
     out.append('## ' + number + '. ' + title + '\n')
-    out.append('Folder: `' + root.replace('\\', '/') + '`. Mean over seeds 0, 1, 2 (std in brackets where available).\n')
+    seeds = sorted(pd.read_csv(os.path.join(root, 'all_runs.csv'))['Seed'].unique())
+    out.append('Folder: `' + root.replace('\\', '/') + '`. Mean over seeds ' + ', '.join(str(s) for s in seeds) +
+               ' (std in brackets where available).\n')
 
     t5 = pd.read_csv(os.path.join(root, 'paper_table5.csv'))
     rows = []
@@ -186,7 +188,7 @@ def main():
            '| Model | MLP, 2 x 32 ReLU, sigmoid output, SGD lr 0.1 | the same |\n'
            '| FLAD | adaptive client selection, epochs 1-5, steps 10-1000, patience 25 | the same |\n'
            '| FedAvg | 80% of the clients per round, E=1 or E=5, batch size 50, same rounds as FLAD | the same |\n'
-           '| Repetitions | 10 | 3 seeds (0, 1, 2) |\n'
+           '| Repetitions | 10 | FLAD and FedAvg: 5 seeds (0 to 4); random forest baselines: 3 seeds (0, 1, 2) |\n'
            '| Hardware | not comparable | laptop CPU (AMD Ryzen 7 PRO 6850U), no GPU |\n',
            'Identifier columns (flow ID, IP addresses, source port, timestamp, SimillarHTTP) are never used as '
            'features. Features are scaled to [0, 1] with the minimum and maximum of the training sets.\n',
@@ -201,8 +203,9 @@ def main():
     out.append('## 9. Notes on the measurements\n')
     out.append('- Training times are only comparable between methods within this reproduction, not with the paper.\n'
                '- The training times of the P4 runs (section 5) are not reliable: the laptop went into standby or ran on '
-               'battery during several of them (at least FLAD and FedAvg E=1 with seed 0). Accuracy results are not '
-               'affected, because a paused run continues with the same computations.\n'
+               'battery during several of the seed 0-2 runs (at least FLAD and FedAvg E=1 with seed 0); seeds 3 and 4 '
+               'ran on the charger without standby. Accuracy results are not affected, because a paused run continues '
+               'with the same computations.\n'
                '- When a model detects no attack on a client, that client\'s precision is 0 (FedAvg on WebDDoS), which '
                'lowers the average precision over the clients. Pooled over all the test sets, FedAvg E=5 (P4, seed 0) '
                'has 11 false alarms against 265 for FLAD.\n'
@@ -212,9 +215,9 @@ def main():
     out.append('## 10. Reproducing\n')
     out.append('```\n.\\make_csv_clients.ps1 -DataRoot <folder with CSV-01-12 and CSV-03-11>\n'
                '.\\make_csv_clients.ps1 -DataRoot <...> -Output csv_clients_dedup -Dedup\n'
-               'python run_experiments.py -c csv_clients -t csv_dup\n'
-               'python run_experiments.py -c csv_clients_dedup -t csv_dedup\n'
-               'python run_experiments.py -c csv_clients -t csv_dup_drop -D "Destination Port,Inbound"\n'
+               'python run_experiments.py -c csv_clients -t csv_dup --seeds 0 1 2 3 4\n'
+               'python run_experiments.py -c csv_clients_dedup -t csv_dedup --seeds 0 1 2 3 4\n'
+               'python run_experiments.py -c csv_clients -t csv_dup_drop -D "Destination Port,Inbound" --seeds 0 1 2 3 4\n'
                'python compare_with_paper.py -t csv_dup      (and csv_dedup, csv_dup_drop)\n'
                'python baselines.py -c csv_clients -o results/csv_dup_pitfalls/baselines\n'
                'python baselines.py -c csv_clients -o results/csv_dup_pitfalls/baselines --feature_check\n'
