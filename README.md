@@ -12,6 +12,19 @@ The code with all the experiments presented in the paper is available in branch 
 
 ## Installation
 
+### Environment used for the reproduction (CSV pipeline)
+
+All the results in ```results/``` and ```RESULTS.md``` were produced on Windows 11, CPU only, with Python 3.12.10 and the exact package versions in ```requirements.txt``` (TensorFlow 2.16.1, Keras 3.15.1, NumPy 1.26.4, pandas 3.0.6, scikit-learn 1.9.1, matplotlib 3.11.2):
+
+```
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+Then run every command below with ```.\.venv\Scripts\python.exe``` instead of ```python```. The original installation instructions of the authors (conda, ```pcap``` pre-processing) follow.
+
+### Original installation instructions
+
 The current FLAD's Framework is implemented in Python v3.X (with X>=9) and tested with Keras and Tensorflow 2.16.1. It inherits the traffic pre-processing tool from the LUCID project (https://github.com/doriguzzi/lucid-ddos), implemented in Python v3.9 with the support of Numpy and Pyshark libraries. 
 
 FLAD requires the installation of a number of Python tools and libraries. This can be done by using the ```conda``` software environment (https://docs.conda.io/projects/conda/en/latest/).
@@ -123,6 +136,10 @@ my_clients/
 python3 flad_main.py --clients ./my_clients/ --max_rows 200000
 ```
 
+### Downloading the CIC-DDoS2019 CSV files
+
+The CSV files are distributed by the Canadian Institute for Cybersecurity (University of New Brunswick) at https://www.unb.ca/cic/datasets/ddos-2019.html (a short form must be filled in to get the download link). Download the two CSV archives, one per day of capture, and unzip them into one folder, so that it contains ```CSV-01-12``` (12 January 2019, the "training day") and ```CSV-03-11``` (11 March 2019, the "testing day"). The data folders built from them (```csv_clients```, ```csv_clients_dedup```) are not in the repository because of their size; ```make_csv_clients.ps1``` rebuilds them.
+
 ### Preparing balanced clients from the CIC-DDoS2019 CSV files
 
 The original CIC-DDoS2019 CSV files are very large (several GB each) and highly unbalanced (more than 97% attack rows). The script ```prepare_csv_clients.py``` builds one client folder per attack file, in the format expected by ```flad_main.py```:
@@ -170,11 +187,11 @@ All the results of the experiments below are collected in [RESULTS.md](RESULTS.m
 | ```fedavg_e1``` | FedAvg: a random 80% of the clients train in each round, 1 local epoch, batch size 50 |
 | ```fedavg_e5``` | FedAvg: as above, 5 local epochs |
 
-FLAD stops when the average validation F1 has not improved for 25 rounds; as in the paper (Section 8.1.1), FedAvg is then trained for the same number of rounds as the FLAD run with the same seed (```--no_match_rounds``` lets FedAvg use the patience rule instead). Seeds 0, 1 and 2 are used by default.
+FLAD stops when the average validation F1 has not improved for 25 rounds; as in the paper (Section 8.1.1), FedAvg is then trained for the same number of rounds as the FLAD run with the same seed (```--no_match_rounds``` lets FedAvg use the patience rule instead). Seeds 0, 1 and 2 are used by default; the results in ```results/``` use seeds 0 to 4.
 
 ```
-python run_experiments.py -c csv_clients -t csv_dup
-python run_experiments.py -c csv_clients_dedup -t csv_dedup
+python run_experiments.py -c csv_clients -t csv_dup --seeds 0 1 2 3 4
+python run_experiments.py -c csv_clients_dedup -t csv_dedup --seeds 0 1 2 3 4
 ```
 
 Results are saved in ```results/<tag>/```: one folder per run (model, ```train.log```, ```federated-tuning.csv```, ```test-results.csv```), ```all_runs.csv```, ```summary.csv``` (mean and standard deviation over the seeds) and ```per_client_tpr.csv``` (TPR on each client's test set, as in the paper's Table 6). Runs that already have a model are skipped, so the script can be restarted.
@@ -193,6 +210,15 @@ New ```flad_main.py``` options: ```-t/--mode flad|fedavg```, ```-b/--batch_size`
 
 ### Pitfall tests
 
+Each pitfall test is a separate script or flag, off by default, so the reproduction pipeline above is never changed by a test:
+
+| Pitfall | How it is run | Output |
+|---|---|---|
+| P4 spurious correlations | ```baselines.py --feature_check``` (single-feature check), then ```-D "Destination Port,Inbound"``` on ```run_experiments.py``` and ```baselines.py``` (retraining without the two features) | ```results/csv_dup_pitfalls/baselines/feature_check.csv```, ```results/csv_dup_drop/```, ```results/csv_dup_pitfalls/baselines_drop/``` |
+| P6 inappropriate baseline | ```baselines.py``` | ```results/csv_dup_pitfalls/baselines/``` |
+| P7 inappropriate performance measures | MCC per attack, computed by ```make_results_report.py``` from the confusion counts in each ```test-results.csv``` | RESULTS.md, section 9 |
+| P8 base rate fallacy | ```base_rate.py``` | ```results/csv_dup_pitfalls/base_rate*.csv``` |
+
 | Script | Test |
 |---|---|
 | ```baselines.py``` | Simple baselines on the same data, features and test sets: logistic regression and random forest trained on all the clients' data pooled (```central_lr```, ```central_rf```), and a random forest per client trained on its own data only (```local_rf```) |
@@ -204,9 +230,26 @@ New ```flad_main.py``` options: ```-t/--mode flad|fedavg```, ```-b/--batch_size`
 python baselines.py -c csv_clients -o results/csv_dup_pitfalls/baselines
 python baselines.py -c csv_clients -o results/csv_dup_pitfalls/baselines --feature_check
 python baselines.py -c csv_clients -o results/csv_dup_pitfalls/baselines_drop -D "Destination Port,Inbound"
-python run_experiments.py -c csv_clients -t csv_dup_drop -D "Destination Port,Inbound"
+python run_experiments.py -c csv_clients -t csv_dup_drop -D "Destination Port,Inbound" --seeds 0 1 2 3 4
 python base_rate.py -c csv_clients -r results/csv_dup results/csv_dup_pitfalls/baselines -o results/csv_dup_pitfalls/base_rate.csv
+python base_rate.py -c csv_clients -r results/csv_dup_drop results/csv_dup_pitfalls/baselines_drop -o results/csv_dup_pitfalls/base_rate_drop.csv
 ```
+
+### Figures and tables
+
+Every table and figure is regenerated from the result files (no number is typed by hand):
+
+```
+python compare_with_paper.py -t csv_dup        (and -t csv_dedup, -t csv_dup_drop): paper Tables 5 and 6 vs ours
+python make_figures.py                         figures/: paper Fig. 4 equivalent (F1 per round on WebDDoS and Syn),
+                                               P8 precision vs attack share, P4 before/after
+python make_results_report.py                  RESULTS.md: every table, with mean and std over the seeds
+python report/make_full_report.py              report/FLAD_full_results.md and .pdf (PDF printed by Microsoft Edge)
+```
+
+### Extension: dishonest client
+
+The dishonest-client experiment (a client that always reports F1 = 0 to manipulate FLAD's client selection, and two server-side defenses) is kept apart from the reproduction, in branch ```feature/dishonest-clients```: see ```run_attack.py``` and ```ATTACK_RESULTS.md``` there.
 
 ## Evaluation
 
@@ -248,6 +291,13 @@ Roberto Doriguzzi-Corin, Domenico Siracusa, "FLAD: Adaptive Federated Learning f
 Volume 137, 2024, doi: 10.1016/j.cose.2023.103597
 
 This work has been partially supported by the European Union's Horizon Europe Programme under grant agreement No 101070473 (project FLUIDOS). 
+
+### Credits for this reproduction
+
+- **Code.** This repository is a fork of the authors' code, https://github.com/doriguzzi/flad-federated-learning-ddos (Roberto Doriguzzi-Corin, Domenico Siracusa; Apache License 2.0). The FLAD training loop, the models and the ```pcap``` pipeline are theirs. Added for the reproduction: CSV support, FedAvg mode, evaluation on test sets, experiment runner, comparison with the paper, pitfall tests, figures and reports.
+- **Dataset.** CIC-DDoS2019, Canadian Institute for Cybersecurity, University of New Brunswick: I. Sharafaldin, A. H. Lashkari, S. Hakak, A. A. Ghorbani, "Developing Realistic Distributed Denial of Service (DDoS) Attack Dataset and Taxonomy", IEEE 53rd International Carnahan Conference on Security Technology (ICCST), 2019. https://www.unb.ca/cic/datasets/ddos-2019.html
+- **Pitfalls.** D. Arp et al., "Dos and Don'ts of Machine Learning in Computer Security", USENIX Security 2022.
+- **Libraries.** TensorFlow/Keras, NumPy, pandas, scikit-learn, SciPy, h5py, matplotlib (versions in ```requirements.txt```).
 
 ## Collaborations
 FLAD is also available as a baseline implementation for [Flower](https://github.com/flwrlabs/flower/tree/main), an open-source framework for building federated AI systems.
