@@ -31,6 +31,30 @@ EXPERIMENTS = 10
 PATIENCE = 25
 CLIENT_FRACTION = 0.8 # Fraction of clients selected at each round for FedAvg-based approaches
 
+# Dishonest-client experiment (extension, not part of the original FLAD):
+# a dishonest client (client['liar'] = True) reports F1 = 0 to the server instead of the measured value.
+# Server-side defenses (FLAD mode only), chosen with FederatedTrain(defense=...):
+#   'reject': a report far below the median of all reports (more than max(3 robust std devs, REJECT_MIN_GAP))
+#             is ignored: that client is not selected in that round and does not count in the average F1,
+#             so it shifts neither the selection threshold nor the other clients' epochs/steps
+#   'cap':    a client can be selected at most CAP_ROUNDS rounds in a row, then it sits out one round
+#   'both':   both rules
+#   'trust':  progress-based trust. FLAD gives more training to clients with a low F1, so a client whose
+#             reports do not improve although it keeps receiving that training is suspicious. A client is
+#             flagged when its report is more than TRUST_MIN_DEFICIT below the average of the trusted clients'
+#             reports and has not improved by at least TRUST_MIN_GAIN
+#             over its last TRUST_WINDOW training rounds. A flagged client is not selected and its report does
+#             not count in the average F1. Every TRUST_PROBATION rounds it gets one probation round (minimum
+#             epochs/steps, its report not used to scale the others); if its report then improves by at least
+#             TRUST_MIN_GAIN over the value it had when flagged, the flag is removed.
+LIAR_REPORT = 0.0
+REJECT_MIN_GAP = 0.1
+CAP_ROUNDS = 3
+TRUST_WINDOW = 5
+TRUST_MIN_GAIN = 0.02
+TRUST_PROBATION = 10
+TRUST_MIN_DEFICIT = 0.1
+
 def trainClientModel(model, epochs, X_train, Y_train,X_val, Y_val, steps_per_epoch=None, batch_size=None):
 
     # A fixed batch size (e.g. B=50 for FedAvg in the paper) has priority over the steps per epoch
@@ -51,15 +75,26 @@ def trainClientModel(model, epochs, X_train, Y_train,X_val, Y_val, steps_per_epo
     return model, loss_train, loss_val, tp1-tp0
 
 # Federated training procedure
-def  FederatedTrain(clients, model_type, outdir, time_window, max_flow_len, dataset_name, epochs='auto', steps='auto', training_mode = 'flad', max_rounds = None, weighted=False,optimizer='SGD',nr_experiments=EXPERIMENTS, batch_size=None):
+def  FederatedTrain(clients, model_type, outdir, time_window, max_flow_len, dataset_name, epochs='auto', steps='auto', training_mode = 'flad', max_rounds = None, weighted=False,optimizer='SGD',nr_experiments=EXPERIMENTS, batch_size=None, defense='none'):
 
-    round_fieldnames = ['Model', 'Round', 'AvgF1']
-    tuning_fieldnames = ['Model', 'Epochs', 'Steps', 'Mode', 'Weighted', 'Experiment', 'ClientsOrder','Round', 'TotalClientRounds', 'F1','F1_std','Time(sec)']
+    round_fieldnames = ['Model', 'Round', 'AvgF1', 'TrueAvgF1']
+    tuning_fieldnames = ['Model', 'Epochs', 'Steps', 'Mode', 'Weighted', 'Experiment', 'ClientsOrder','Round', 'TotalClientRounds', 'F1','F1_std','Time(sec)', 'Defense']
     for client in clients:
         round_fieldnames.append(client['name'] + '(f1)')
+        round_fieldnames.append(client['name'] + '(report)')
+        round_fieldnames.append(client['name'] + '(sel)')
         round_fieldnames.append(client['name']+ '(loss)')
         tuning_fieldnames.append(client['name'] + '(f1)')
         tuning_fieldnames.append(client['name'] + '(rounds)')
+        tuning_fieldnames.append(client['name'] + '(steps)')
+        client['total_steps'] = 0   # gradient steps done by this client over the whole training
+        client['streak'] = 0        # consecutive rounds in which the client was selected (defense 'cap')
+        client['trained_reports'] = []  # reports received after each round in which it trained (defense 'trust')
+        client['flagged'] = False       # not trusted (defense 'trust')
+        client['flag_report'] = 0.0
+        client['flag_age'] = 0
+        client['probation'] = False
+        client['rejected'] = False  # report ignored in the current round (defense 'reject')
 
     hyperparamters_tuning_file = open(outdir + '/federated-tuning.csv', 'w', newline='')
 
@@ -108,6 +143,9 @@ def  FederatedTrain(clients, model_type, outdir, time_window, max_flow_len, data
 
             # If the client is selected, perform the local training
             if client['update'] == True:
+                samples = len(client['training'][1])
+                local_batch = batch_size if batch_size is not None else max(int(samples / client['steps_per_epoch']), 1)
+                client['total_steps'] += client['epochs'] * math.ceil(samples / local_batch)
                 client['model'], client['loss_train'], client['loss_val'], client['round_time'] = trainClientModel(
                     client['model'], 
                     client['epochs'],
@@ -125,16 +163,20 @@ def  FederatedTrain(clients, model_type, outdir, time_window, max_flow_len, data
         server['model'] = aggregation_weighted_sum(server, client_subset, weighted)
             
         print("\n################ Round: " + '{:05d}'.format(total_rounds) + " ################")
-        f1_val, f1_std_val = select_clients(server['model'], client_subset, training_mode=training_mode)
+        f1_val, f1_std_val = select_clients(server['model'], client_subset, training_mode=training_mode, defense=defense)
         print("==============================================")
         print('Average F1 Score: ', str(f1_val))
         print('Std_dev F1 Score: ', str(f1_std_val))
 
         # f1 score on the validation set. We put "*" when the f1 reaches or overcome the max_f1
+        # AvgF1 is what the server computes from the reports; (f1) is the measured value, (report) what was sent
         row = {'Model': model_name if f1_val < max_f1 else "*"+model_name, 'Round': int(total_rounds),
-            'AvgF1': '{:06.5f}'.format(f1_val)}
+            'AvgF1': '{:06.5f}'.format(f1_val),
+            'TrueAvgF1': '{:06.5f}'.format(np.average([c['f1_true'] for c in client_subset]))}
         for client in client_subset:
-            row[client['name'] + '(f1)'] = '{:06.5f}'.format(client['f1_val'])
+            row[client['name'] + '(f1)'] = '{:06.5f}'.format(client['f1_true'])
+            row[client['name'] + '(report)'] = '{:06.5f}'.format(client['f1_val'])
+            row[client['name'] + '(sel)'] = int(client['update'])
             row[client['name'] + '(loss)'] = '{:06.5f}'.format(client['loss_val'])
         writer.writerow(row)
         training_file.flush()
@@ -161,10 +203,12 @@ def  FederatedTrain(clients, model_type, outdir, time_window, max_flow_len, data
                 'Mode': training_mode, 'Weighted': weighted, 'Experiment': 0,
                 'ClientsOrder': ' '.join(str(c) for c in client_indeces), 'Round': int(total_rounds),
                 'TotalClientRounds': int(total_client_rounds), 'F1': '{:06.5f}'.format(f1_val),
-                'F1_std': '{:06.5f}'.format(f1_std_val), 'Time(sec)': '{:06.2f}'.format(training_time)}
+                'F1_std': '{:06.5f}'.format(f1_std_val), 'Time(sec)': '{:06.2f}'.format(training_time),
+                'Defense': defense}
         for client in clients:
             row[client['name'] + '(f1)'] = '{:06.5f}'.format(client['f1_val_best'])
             row[client['name'] + '(rounds)'] = int(client['rounds'])
+            row[client['name'] + '(steps)'] = int(client['total_steps'])
 
         tuning_writer.writerow(row)
         hyperparamters_tuning_file.flush()
@@ -188,20 +232,97 @@ def  FederatedTrain(clients, model_type, outdir, time_window, max_flow_len, data
 # We evaluate the aggregated model on the clients validation sets
 # In a real scenario, the server would send back the aggregated model to the clients, which evaluate it on their local validation data
 # As a final step, the clients would send the resulting f1 score to the server for analysis (such as the weighted average below)
-def select_clients(server_model, clients, training_mode):
+def select_clients(server_model, clients, training_mode, defense='none'):
     average_f1, std_dev_f1 = assess_server_model(server_model, clients,update_clients=True, print_f1=True)
+
+    # what each client reports to the server: the measured F1, or LIAR_REPORT for a dishonest client
+    for client in clients:
+        client['f1_true'] = client['f1_val']
+        client['rejected'] = False
+        if client.get('liar', False):
+            client['f1_val'] = LIAR_REPORT
+    reports = np.array([client['f1_val'] for client in clients])
+
+    # defense 'reject': reports far below the median are ignored in this round
+    if training_mode == "flad" and defense in ('reject', 'both'):
+        median = np.median(reports)
+        robust_std = 1.4826 * np.median(np.abs(reports - median))
+        for client in clients:
+            client['rejected'] = bool(client['f1_val'] < median - max(3 * robust_std, REJECT_MIN_GAP))
+            if client['rejected']:
+                print("Report of " + client['name'] + " rejected: " + str(client['f1_val']))
+
+    # defense 'trust': flag clients whose reports do not improve although they keep being trained.
+    # client['update'] still tells which clients trained in the round that has just finished
+    if training_mode == "flad" and defense == 'trust':
+        for client in clients:
+            if client['update'] and not client['probation']:
+                client['trained_reports'].append(client['f1_val'])
+        for client in clients:
+            if client['probation']:
+                client['probation'] = False
+                if client['f1_val'] >= client['flag_report'] + TRUST_MIN_GAIN:
+                    client['flagged'] = False
+                    client['trained_reports'] = []
+                    print("Client " + client['name'] + " trusted again after probation: " + str(client['f1_val']))
+                else:
+                    client['flag_age'] = 0
+                    print("Client " + client['name'] + " stays flagged after probation: " + str(client['f1_val']))
+        trusted_reports = [client['f1_val'] for client in clients if not client['flagged']]
+        trusted_avg = np.average(trusted_reports) if len(trusted_reports) > 0 else 0
+        for client in clients:
+            history = client['trained_reports']
+            if (not client['flagged'] and len(history) >= TRUST_WINDOW
+                    and client['f1_val'] < trusted_avg - TRUST_MIN_DEFICIT
+                    and history[-1] - history[-TRUST_WINDOW] < TRUST_MIN_GAIN):
+                client['flagged'] = True
+                client['flag_report'] = client['f1_val']
+                client['flag_age'] = 0
+                print("Client " + client['name'] + " flagged: report " + str(client['f1_val']) +
+                      " has not improved over its last " + str(TRUST_WINDOW) + " training rounds")
+        for client in clients:
+            client['rejected'] = client['flagged']
+
+    # the server's average and std dev are computed from the (accepted) reports.
+    # With honest clients and no defense these are exactly the values computed by assess_server_model
+    accepted = [client['f1_val'] for client in clients if not client['rejected']]
+    if any(client.get('liar', False) or client['rejected'] for client in clients) and len(accepted) > 0:
+        average_f1 = np.average(accepted)
+        std_dev_f1 = np.std(accepted)
 
     # selection of clients to train in the next round for fedavg and flddos
     random_clients_list = random.sample(clients,int(len(clients)*CLIENT_FRACTION))
 
     for client in clients:
-        if training_mode == "flad" and client['f1_val'] <= average_f1:
+        if training_mode == "flad" and client['f1_val'] <= average_f1 and not client['rejected']:
             client['update']= True
         elif training_mode != "flad" and client in random_clients_list:
             client['update'] = True
         else:
             client['update'] = False
-        
+
+    # defense 'cap': at most CAP_ROUNDS selections in a row, then one round off
+    if training_mode == "flad" and defense in ('cap', 'both'):
+        for client in clients:
+            if client['update'] and client['streak'] >= CAP_ROUNDS:
+                client['update'] = False
+                client['streak'] = 0
+                print("Client " + client['name'] + " sits out this round (cap)")
+            elif client['update']:
+                client['streak'] += 1
+            else:
+                client['streak'] = 0
+
+    # defense 'trust': a flagged client gets one probation round every TRUST_PROBATION rounds
+    if training_mode == "flad" and defense == 'trust':
+        for client in clients:
+            if client['flagged']:
+                client['flag_age'] += 1
+                if client['flag_age'] >= TRUST_PROBATION:
+                    client['probation'] = True
+                    client['update'] = True
+                    print("Client " + client['name'] + " gets a probation round")
+
     return average_f1, std_dev_f1
 
 # check the global model on the clients' validation sets
@@ -265,8 +386,11 @@ def update_client_training_parameters(clients, parameter, value, max_value, min_
 
     # here we select the clients that must be updated
     for client in clients:
-        if client['update'] ==True:
+        if client['update'] ==True and not client.get('probation', False):
             update_clients.append(client)
+        elif client['update'] == True:
+            # probation round (defense 'trust'): minimum training, report not used to scale the others
+            client[parameter] = min_value
 
 
     if value == 'auto': # dynamic parameter based on f1_val

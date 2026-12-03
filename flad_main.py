@@ -67,6 +67,18 @@ def main(argv):
                         help='CSV datasets: comma-separated features to leave out, e.g. "Destination Port,Protocol" '
                              '(default: None, which means all the features)')
 
+    parser.add_argument('--liars', type=str, default=None,
+                        help='Dishonest-client experiment: comma-separated clients (part of the folder name, e.g. "SSDP") '
+                             'that always report F1 = 0 to the server (default: None, all clients honest)')
+
+    parser.add_argument('--poison', action='store_true',
+                        help='Dishonest-client experiment: the liars also train with their attack flows labelled as benign')
+
+    parser.add_argument('--defense', type=str, default='none', choices=['none', 'reject', 'cap', 'both', 'trust'],
+                        help='Dishonest-client experiment, FLAD mode: reject = ignore reports far below the median; '
+                             'cap = at most 3 selections in a row; both = the two rules; trust = flag clients whose '
+                             'reports do not improve although they keep being trained (default: none, original FLAD)')
+
     args = parser.parse_args()
 
     SEED = args.rn_seed
@@ -135,10 +147,31 @@ def main(argv):
         if check_clients(clients) == False:
             exit(-1)
 
+        # dishonest clients (extension): mark the liars and, with --poison, relabel their attack flows as benign
+        if args.liars:
+            for name in args.liars.split(','):
+                matches = [c for c in clients if name.strip().lower() in c['name'].lower()]
+                if len(matches) != 1:
+                    print("--liars: '" + name + "' matches " + str(len(matches)) + " clients")
+                    exit(-1)
+                liar = matches[0]
+                liar['liar'] = True
+                print("Dishonest client: " + liar['name'] + (" (poisoned labels)" if args.poison else ""))
+                if args.poison:
+                    X_train, Y_train = liar['training']
+                    Y_poisoned = np.array(Y_train, copy=True)
+                    print("  attack flows relabelled as benign: " + str(int(np.sum(Y_poisoned == 1))))
+                    Y_poisoned[Y_poisoned == 1] = 0
+                    liar['training'] = (X_train, Y_poisoned)
+        elif args.poison:
+            print("--poison needs --liars")
+            exit(-1)
+
         # full FL training
         FederatedTrain(clients, args.model, output_folder, time_window, max_flow_len, dataset_name,
                         epochs=epochs, steps=steps, training_mode=args.mode, max_rounds = args.rounds, weighted=False,
-                        optimizer=args.optimizer, nr_experiments=EXPERIMENTS, batch_size=args.batch_size)
+                        optimizer=args.optimizer, nr_experiments=EXPERIMENTS, batch_size=args.batch_size,
+                        defense=args.defense)
 
 if __name__ == "__main__":
     main(sys.argv[1:])

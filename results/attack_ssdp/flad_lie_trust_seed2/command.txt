@@ -1,0 +1,1 @@
+C:\Users\User\Desktop\flad\flad-federated-learning-ddos\.venv\Scripts\python.exe flad_main.py -c ..\flad-federated-learning-ddos\csv_clients -S 2 -o results\attack_ssdp\flad_lie_trust_seed2 --mode flad --defense trust --liars SSDP
